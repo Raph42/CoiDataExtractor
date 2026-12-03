@@ -1937,6 +1937,142 @@ namespace CoiDataExtractor
             }
 
 
+            // 1.1.5
+            // =========================================================================
+            // Support spécifique pour les réacteurs nucléaires (NuclearReactorsData.cs)
+            // =========================================================================
+            if (code.Contains("NuclearReactorProto"))
+            {
+                // 1. Déclaration des 3 bâtiments nucléaires dans data.Machines
+                var nuclearDefs = new[]
+                {
+                    new
+                    {
+                        Id = "NuclearReactor",
+                        CostKey = "NuclearReactor",
+                        Name = "Nuclear reactor",
+                        Desc = "Thermal reactor that maintains nuclear chain reaction from enriched uranium rods. The reaction releases a large amount of energy utilized for steam generation. This plant can be set up to effectively provide up to 90 MW of electricity when running on full power. Beware that spent fuel is radioactive and can harm the population if not stored in a specialized facility.",
+                        Prefab = "Assets/Base/Buildings/NuclearReactors/NuclearReactorT1.prefab",
+                        NextTier = (string?)"NuclearReactorT2"
+                    },
+                    new
+                    {
+                        Id = "NuclearReactorT2",
+                        CostKey = "NuclearReactorT2",
+                        Name = "Nuclear reactor II",
+                        Desc = "Advanced thermal reactor that provides increased throughput. This reactor is also able to utilize MOX fuel. It can also regulate its power level automatically (if computing is provided). This plant can be set up to effectively provide up to 120 MW of electricity when running on full power.",
+                        Prefab = "Assets/Base/Buildings/NuclearReactors/NuclearReactorT2.prefab",
+                        NextTier = (string?)"FastBreederReactor"
+                    },
+                    new
+                    {
+                        Id = "FastBreederReactor",
+                        CostKey = "NuclearReactorT3", // Dans Costs.cs, le FBR utilise la clé NuclearReactorT3
+                        Name = "Fast breeder reactor",
+                        Desc = "Fast breeder reactor is a nuclear reactor in which the fission chain reaction is sustained by fast neutrons. This process needs highly enriched fuel and produces large amounts of heat. The core containing enriched fuel is surrounded by a blanket of fissionable material which is bombarded by the fast neutrons and transformed into fissile fuel. It runs under higher operating temperatures to produce super pressurized steam (800 °C). This plant can be set up to effectively provide up to 240 MW of electricity when running on full power.",
+                        Prefab = "Assets/Base/Buildings/NuclearReactors/FastReactor.prefab",
+                        NextTier = (string?)null
+                    }
+                };
+
+                foreach (var nd in nuclearDefs)
+                {
+                    if (!data.Machines.Any(m => m.Id == nd.Id))
+                    {
+                        var reactorMachine = new MachineModel
+                        {
+                            VariableName = nd.Id,
+                            Id = nd.Id,
+                            Name = nd.Name,
+                            Description = nd.Desc,
+                            SourceFile = sourceFileName,
+                            IconOrPrefab = nd.Prefab,
+                            ElectricityConsumptionKW = 0,
+                            NextTierId = nd.NextTier
+                        };
+
+                        // Extraction des coûts de construction, ouvriers et maintenance depuis Costs.Buildings
+                        if (costsCatalog.TryGetValue(nd.CostKey, out var nCost))
+                        {
+                            reactorMachine.Workers = nCost.Workers;
+                            reactorMachine.Maintenance = nCost.Maintenance
+                                .Select(m => new CostItem { Quantity = m.Quantity, ProductId = m.ProductId })
+                                .ToList();
+                            reactorMachine.ConstructionCost = nCost.Materials
+                                .Select(mat => new CostItem { Quantity = mat.Quantity, ProductId = mat.ProductId })
+                                .ToList();
+                        }
+
+                        data.Machines.Add(reactorMachine);
+                        localMachines.Add(reactorMachine);
+                        machineVarMap[nd.Id] = reactorMachine;
+                    }
+                }
+
+                // 2. Helper local pour enregistrer rapidement chaque cycle du réacteur
+                void AddNuclearRecipe(string recipeId, string machineId, string durationSec,
+                    (double qty, string prod)[] inputs, (double qty, string prod)[] outputs)
+                {
+                    if (data.Recipes.Any(r => r.RecipeId == recipeId)) return;
+
+                    var rModel = new RecipeModel
+                    {
+                        RecipeId = recipeId,
+                        SourceFile = sourceFileName
+                    };
+
+                    foreach (var inp in inputs)
+                        rModel.Inputs.Add(CreateRecipeItem(inp.qty, inp.prod, productsCatalog));
+
+                    foreach (var outp in outputs)
+                        rModel.Outputs.Add(CreateRecipeItem(outp.qty, outp.prod, productsCatalog));
+
+                    rModel.MachineBindings.Add(new MachineBinding
+                    {
+                        MachineId = machineId,
+                        DurationSeconde = durationSec,
+                        OutputMultiplier = 1
+                    });
+
+                    data.Recipes.Add(rModel);
+                }
+
+                // 3. Recettes des réacteurs thermiques T1 et T2 (cycle de 120s à 100% de puissance)
+                // 16 eau / 10s * 12 cycles = 192 Water -> 192 SteamHi
+                AddNuclearRecipe("NuclearReactor_Uranium", "NuclearReactor", "120",
+                    new[] { (1.0, "UraniumRod"), (192.0, "Water") },
+                    new[] { (1.0, "SpentFuel"), (192.0, "SteamHi") });
+
+                AddNuclearRecipe("NuclearReactorT2_Uranium", "NuclearReactorT2", "120",
+                    new[] { (1.0, "UraniumRod"), (192.0, "Water") },
+                    new[] { (1.0, "SpentFuel"), (192.0, "SteamHi") });
+
+                AddNuclearRecipe("NuclearReactorT2_Mox", "NuclearReactorT2", "120",
+                    new[] { (1.0, "MoxRod"), (192.0, "Water") },
+                    new[] { (1.0, "SpentMox"), (192.0, "SteamHi") });
+
+                // 4. Recettes du Fast Breeder Reactor (base 60s = 4x CoreFuel de 15s à 100% de puissance)
+                // Étape 0 : Fission pure (BreedingRatio = 0, SteamReductionDiv = 1)
+                AddNuclearRecipe("FastBreederReactor_CoreOnly", "FastBreederReactor", "60",
+                    new[] { (4.0, "CoreFuel"), (96.0, "Water") },
+                    new[] { (4.0, "CoreFuelDirty"), (96.0, "SteamSp") });
+
+                // Étape 1 : Surgénération 1x (BreedingRatio = 1, SteamReductionDiv = 1)
+                AddNuclearRecipe("FastBreederReactor_Breeding1x", "FastBreederReactor", "60",
+                    new[] { (4.0, "CoreFuel"), (4.0, "BlanketFuel"), (96.0, "Water") },
+                    new[] { (4.0, "CoreFuelDirty"), (4.0, "BlanketFuelEnriched"), (96.0, "SteamSp") });
+
+                // Étape 2 : Surgénération 3x (BreedingRatio = 3, SteamReductionDiv = 4 -> vapeur / 4)
+                AddNuclearRecipe("FastBreederReactor_Breeding3x", "FastBreederReactor", "60",
+                    new[] { (4.0, "CoreFuel"), (12.0, "BlanketFuel"), (24.0, "Water") },
+                    new[] { (4.0, "CoreFuelDirty"), (12.0, "BlanketFuelEnriched"), (24.0, "SteamSp") });
+            }
+
+
+
+
+
+
 
             // 1.0.84
             // =========================================================================

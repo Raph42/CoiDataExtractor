@@ -37,6 +37,7 @@ Decompile `Mafi.Base.dll` and export the following source files into a folder:
 1. **`\mafi.base\Mafi.Base\Ids.cs`** *(Mandatory — provides all internal product definitions and IDs)*
 2. **`\mafi.base\Mafi.Base\Costs.cs`** *(Mandatory — provides machine worker counts and costs)*
 3. **All `.cs` files inside `\mafi.base\Mafi.Base.Prototypes.Machines\`** *(e.g., `FurnacesData.cs`, `AssemblyData.cs`, `ConcreteMixerData.cs`, `AirSeparatorData.cs`...)*
+4. `NuclearReactorsData.cs` inside `\mafi.base\Mafi.Base.Prototypes.Buildings\`
 
 > **Note:** The application automatically verifies the presence of both **`Ids.cs`** and **`Costs.cs`**. If either file is missing from the selected directory (or its subdirectories), analysis will be aborted with a notification prompt.
 
