@@ -184,6 +184,19 @@ namespace CoiDataExtractor
     }
 
 
+    public class RecipeLevel
+    {
+        // Numéro du palier (0 = bâtiment à l'arrêt, 1..MaxLevel = paliers actifs)
+        public int Level { get; set; }
+
+        // Ingrédients / consommations exacts pour ce palier
+        public List<RecipeItem> Inputs { get; set; } = new();
+
+        // Produits / sorties exacts pour ce palier
+        public List<RecipeItem> Outputs { get; set; } = new();
+    }
+
+
     public class RecipeModel
     {
         public string RecipeId { get; set; } = string.Empty;
@@ -192,17 +205,37 @@ namespace CoiDataExtractor
         [JsonIgnore]
         public string SourceFile { get; set; } = string.Empty;
 
+        // Niveau maximal réglable (ex: 48 pour DataCenter, 3 ou 4 pour les réacteurs).
+        // Ignoré lors de l'export JSON si null (pour toutes les recettes standards).
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? MaxLevel { get; set; }
+
+        // Entrées de base de la recette (correspond au niveau 0 / arrêt pour les machines à paliers)
         public List<RecipeItem> Inputs { get; set; } = new();
+
+        // Sorties de base de la recette (correspond au niveau 0 / arrêt pour les machines à paliers)
         public List<RecipeItem> Outputs { get; set; } = new();
+
+        // Liste complète des paliers pré-calculés en dur (de 0 à MaxLevel).
+        // Ignorée lors de l'export JSON si null (pour toutes les recettes standards).
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<RecipeLevel>? Levels { get; set; }
+
         public List<MachineBinding> MachineBindings { get; set; } = new();
 
         [JsonIgnore]
-        public string InputsDisplay => string.Join(", ", Inputs.Select(i =>
-            $"{i.Quantity}x {(!string.IsNullOrEmpty(i.ProductName) ? i.ProductName : i.ProductId)} ({i.TransportType})"));
+        public string InputsDisplay => Levels != null && Levels.Count > 1
+                    ? $"[0..{MaxLevel}] Lvl1: " + string.Join(", ", Levels[1].Inputs.Select(i =>
+                        $"{i.Quantity}x {(!string.IsNullOrEmpty(i.ProductName) ? i.ProductName : i.ProductId)} ({i.TransportType})"))
+                    : string.Join(", ", Inputs.Select(i =>
+                        $"{i.Quantity}x {(!string.IsNullOrEmpty(i.ProductName) ? i.ProductName : i.ProductId)} ({i.TransportType})"));
 
         [JsonIgnore]
-        public string OutputsDisplay => string.Join(", ", Outputs.Select(o =>
-            $"{o.Quantity}x {(!string.IsNullOrEmpty(o.ProductName) ? o.ProductName : o.ProductId)} ({o.TransportType})"));
+        public string OutputsDisplay => Levels != null && Levels.Count > 1
+            ? $"[0..{MaxLevel}] Lvl1: " + string.Join(", ", Levels[1].Outputs.Select(o =>
+                $"{o.Quantity}x {(!string.IsNullOrEmpty(o.ProductName) ? o.ProductName : o.ProductId)} ({o.TransportType})"))
+            : string.Join(", ", Outputs.Select(o =>
+                $"{o.Quantity}x {(!string.IsNullOrEmpty(o.ProductName) ? o.ProductName : o.ProductId)} ({o.TransportType})"));
 
         // Affichage propre sans double parenthèse ni ".Seconds(s)"
         [JsonIgnore]
@@ -1835,14 +1868,13 @@ namespace CoiDataExtractor
 
 
 
-
-            // 1.0.91
+            // 1.1.6
             // =========================================================================
-            // Support spécifique pour DataCenter (Machine & 48 Recettes)
+            // Support spécifique pour DataCenter (1 Recette unique avec Levels 0 à 48)
             // =========================================================================
             if (code.Contains("DataCenterProtoBuilder") || code.Contains("ServerRackProto"))
             {
-                // 1. Enregistrement direct dans data.Machines
+                // 1. Enregistrement de la machine DataCenter dans data.Machines
                 if (!data.Machines.Any(m => m.Id == "DataCenter"))
                 {
                     var dcMachine = new MachineModel
@@ -1856,7 +1888,7 @@ namespace CoiDataExtractor
                         ElectricityConsumptionKW = 0 // Dépend du nombre de baies installées (85 kW / baie)
                     };
 
-                    // Extraction du coût (Costs.Buildings.Datacenter)
+                    // Extraction du coût de construction, ouvriers et maintenance de base (Costs.Buildings.Datacenter)
                     if (costsCatalog.TryGetValue("Datacenter", out var dcCost) || costsCatalog.TryGetValue("DataCenter", out dcCost))
                     {
                         dcMachine.Workers = dcCost.Workers;
@@ -1875,56 +1907,59 @@ namespace CoiDataExtractor
                     machineVarMap["DataCenter"] = dcMachine;
                 }
 
-                // 2. Génération des 48 recettes avec :
-                //    - Eau refroidie consommée (0.5 / rack)
-                //    - Électricité consommée (85 kW / rack)
-                //    - Maintenance T3 consommée (4.0 fixe + 0.8 / rack)
-                //    - Computing généré (4 TFlops / rack)
-                //    - Eau réchauffée restituée (0.5 / rack)
 
-                const int maxRacks = 48;
-
-                for (int racks = 1; racks <= maxRacks; racks++)
+                // 2. Création de la recette unique "DataCenter_RackComputation"
+                //    - La racine (Inputs / Outputs) et Levels[0] contiennent toutes les ressources avec Quantity = 0
+                //      (sauf MaintenanceT3 qui vaut 4.0 à vide, soit la maintenance fixe du bâtiment)
+                //    - Levels[1..48] contiennent les valeurs pré-calculées en dur pour chaque nombre de racks
+                string recipeId = "DataCenter_RackComputation";
+                if (!data.Recipes.Any(r => r.RecipeId == recipeId))
                 {
-                    string recipeId = $"DataCenter_RackComputation_{racks:D2}";
-                    if (data.Recipes.Any(r => r.RecipeId == recipeId)) continue;
+                    const int maxRacks = 48;
 
                     var dcRecipe = new RecipeModel
                     {
                         RecipeId = recipeId,
-                        SourceFile = sourceFileName
+                        SourceFile = sourceFileName,
+                        MaxLevel = maxRacks,
+                        Levels = new List<RecipeLevel>()
                     };
 
-                    // A. Eau refroidie consommée et eau chaude restituée (0.5 / rack / 60s)
-                    double waterQty = Math.Round(racks * 0.5, 2);
+                    // Racine de la recette = Level 0 (0 rack : ressources listées avec quantité 0 + maintenance fixe 4.0)
+                    dcRecipe.Inputs.Add(CreateRecipeItem(0.0, "ChilledWater", productsCatalog));
+                    dcRecipe.Inputs.Add(CreateRecipeItem(0.0, "Electricity", productsCatalog));
+                    dcRecipe.Inputs.Add(CreateRecipeItem(4.0, "MaintenanceT3", productsCatalog));
 
-                    // B. Électricité consommée : 85 kW par rack sur le cycle de 60s
-                    int electricityKw = racks * 85;
+                    dcRecipe.Outputs.Add(CreateRecipeItem(0.0, "Computing", productsCatalog));
+                    dcRecipe.Outputs.Add(CreateRecipeItem(0.0, "Water", productsCatalog));
 
-                    // C. Maintenance T3 totale : base bâtiment (4.0) + (0.8 * racks)
-                    double maintenanceT3Qty = Math.Round(4.0 + (racks * 0.8), 2);
+                    // Génération en dur de tous les paliers de 0 à 48 racks
+                    for (int racks = 0; racks <= maxRacks; racks++)
+                    {
+                        // Calcul des quantités pour ce palier (pour racks == 0, tout vaut 0 sauf maintenance fixe = 4.0)
+                        double waterQty = Math.Round(racks * 0.5, 2);
+                        int electricityKw = racks * 85;
+                        double maintenanceT3Qty = Math.Round(4.0 + (racks * 0.8), 2);
+                        int computingQty = racks * 4;
 
-                    // D. Puissance de calcul produite : 4 TFlops par rack
-                    int computingQty = racks * 4;
+                        var levelEntry = new RecipeLevel
+                        {
+                            Level = racks
+                        };
 
-                    // --- ENTRÉES (INPUTS) ---
-                    // 1. Eau refroidie
-                    dcRecipe.Inputs.Add(CreateRecipeItem(waterQty, "ChilledWater", productsCatalog));
+                        // Entrées (toujours dans le même ordre, y compris au Level 0 avec Quantity = 0)
+                        levelEntry.Inputs.Add(CreateRecipeItem(waterQty, "ChilledWater", productsCatalog));
+                        levelEntry.Inputs.Add(CreateRecipeItem(electricityKw, "Electricity", productsCatalog));
+                        levelEntry.Inputs.Add(CreateRecipeItem(maintenanceT3Qty, "MaintenanceT3", productsCatalog));
 
-                    // 2. Électricité consommée
-                    dcRecipe.Inputs.Add(CreateRecipeItem(electricityKw, "Electricity", productsCatalog));
+                        // Sorties (toujours dans le même ordre, y compris au Level 0 avec Quantity = 0)
+                        levelEntry.Outputs.Add(CreateRecipeItem(computingQty, "Computing", productsCatalog));
+                        levelEntry.Outputs.Add(CreateRecipeItem(waterQty, "Water", productsCatalog));
 
-                    // 3. Maintenance T3 requise
-                    dcRecipe.Inputs.Add(CreateRecipeItem(maintenanceT3Qty, "MaintenanceT3", productsCatalog));
+                        dcRecipe.Levels.Add(levelEntry);
+                    }
 
-                    // --- SORTIES (OUTPUTS) ---
-                    // 1. Puissance de calcul
-                    dcRecipe.Outputs.Add(CreateRecipeItem(computingQty, "Computing", productsCatalog));
-
-                    // 2. Eau réchauffée restituée
-                    dcRecipe.Outputs.Add(CreateRecipeItem(waterQty, "Water", productsCatalog));
-
-                    // Liaison machine
+                    // Liaison au bâtiment DataCenter (cycle de 60 secondes)
                     dcRecipe.MachineBindings.Add(new MachineBinding
                     {
                         MachineId = "DataCenter",
@@ -1934,12 +1969,14 @@ namespace CoiDataExtractor
 
                     data.Recipes.Add(dcRecipe);
                 }
+
             }
 
 
-            // 1.1.5
+            // 1.1.6
             // =========================================================================
             // Support spécifique pour les réacteurs nucléaires (NuclearReactorsData.cs)
+            // 1 Recette par mode/combustible avec Levels 0 à MaxPowerLevel en dur
             // =========================================================================
             if (code.Contains("NuclearReactorProto"))
             {
@@ -2009,23 +2046,62 @@ namespace CoiDataExtractor
                     }
                 }
 
-                // 2. Helper local pour enregistrer rapidement chaque cycle du réacteur
-                void AddNuclearRecipe(string recipeId, string machineId, string durationSec,
-                    (double qty, string prod)[] inputs, (double qty, string prod)[] outputs)
+
+
+                // 2. Helper local pour créer UNE recette unique contenant tous les paliers (0 à maxLevel) en dur
+                //    - Racine de la recette (Inputs / Outputs) = toutes les ressources listées avec Quantity = 0
+                //    - Levels[0] = toutes les ressources listées avec Quantity = 0 (réacteur à l'arrêt)
+                //    - Levels[1..maxLevel] = quantités unitaires multipliées par le niveau L
+                void AddLeveledNuclearRecipe(
+                    string recipeId,
+                    string machineId,
+                    string durationSec,
+                    int maxLevel,
+                    (double qty, string prod)[] unitInputs,
+                    (double qty, string prod)[] unitOutputs)
                 {
                     if (data.Recipes.Any(r => r.RecipeId == recipeId)) return;
 
                     var rModel = new RecipeModel
                     {
                         RecipeId = recipeId,
-                        SourceFile = sourceFileName
+                        SourceFile = sourceFileName,
+                        MaxLevel = maxLevel,
+                        Levels = new List<RecipeLevel>()
                     };
 
-                    foreach (var inp in inputs)
-                        rModel.Inputs.Add(CreateRecipeItem(inp.qty, inp.prod, productsCatalog));
+                    // Remplissage de la racine de la recette avec Quantity = 0 (correspond au Level 0 / arrêt)
+                    foreach (var inp in unitInputs)
+                    {
+                        rModel.Inputs.Add(CreateRecipeItem(0.0, inp.prod, productsCatalog));
+                    }
+                    foreach (var outp in unitOutputs)
+                    {
+                        rModel.Outputs.Add(CreateRecipeItem(0.0, outp.prod, productsCatalog));
+                    }
 
-                    foreach (var outp in outputs)
-                        rModel.Outputs.Add(CreateRecipeItem(outp.qty, outp.prod, productsCatalog));
+                    // Génération en dur de chaque palier de 0 à maxLevel
+                    // Pour lvl == 0 : inp.qty * 0 = 0.0 et outp.qty * 0 = 0.0 (les noms des ressources sont conservés)
+                    // Pour lvl >= 1 : quantités exactes du palier L
+                    for (int lvl = 0; lvl <= maxLevel; lvl++)
+                    {
+                        var levelEntry = new RecipeLevel
+                        {
+                            Level = lvl
+                        };
+
+                        foreach (var inp in unitInputs)
+                        {
+                            levelEntry.Inputs.Add(CreateRecipeItem(inp.qty * lvl, inp.prod, productsCatalog));
+                        }
+
+                        foreach (var outp in unitOutputs)
+                        {
+                            levelEntry.Outputs.Add(CreateRecipeItem(outp.qty * lvl, outp.prod, productsCatalog));
+                        }
+
+                        rModel.Levels.Add(levelEntry);
+                    }
 
                     rModel.MachineBindings.Add(new MachineBinding
                     {
@@ -2037,38 +2113,44 @@ namespace CoiDataExtractor
                     data.Recipes.Add(rModel);
                 }
 
-                // 3. Recettes des réacteurs thermiques T1 et T2 (cycle de 120s à 100% de puissance)
-                // 16 eau / 10s * 12 cycles = 192 Water -> 192 SteamHi
-                AddNuclearRecipe("NuclearReactor_Uranium", "NuclearReactor", "120",
+                // 3. Réacteur Nucléaire T1 (MaxLevel = 3, cycle de 120s)
+                AddLeveledNuclearRecipe(
+                    "NuclearReactor_Uranium", "NuclearReactor", "120", maxLevel: 3,
                     new[] { (1.0, "UraniumRod"), (192.0, "Water") },
                     new[] { (1.0, "SpentFuel"), (192.0, "SteamHi") });
 
-                AddNuclearRecipe("NuclearReactorT2_Uranium", "NuclearReactorT2", "120",
+                // 4. Réacteur Nucléaire T2 (MaxLevel = 4, cycle de 120s : UraniumRod et MoxRod)
+                AddLeveledNuclearRecipe(
+                    "NuclearReactorT2_Uranium", "NuclearReactorT2", "120", maxLevel: 4,
                     new[] { (1.0, "UraniumRod"), (192.0, "Water") },
                     new[] { (1.0, "SpentFuel"), (192.0, "SteamHi") });
 
-                AddNuclearRecipe("NuclearReactorT2_Mox", "NuclearReactorT2", "120",
+                AddLeveledNuclearRecipe(
+                    "NuclearReactorT2_Mox", "NuclearReactorT2", "120", maxLevel: 4,
                     new[] { (1.0, "MoxRod"), (192.0, "Water") },
                     new[] { (1.0, "SpentMox"), (192.0, "SteamHi") });
 
-                // 4. Recettes du Fast Breeder Reactor (base 60s = 4x CoreFuel de 15s à 100% de puissance)
+                // 5. Fast Breeder Reactor (FBR, MaxLevel = 4, base 60s, 3 étapes d'enrichissement)
                 // Étape 0 : Fission pure (BreedingRatio = 0, SteamReductionDiv = 1)
-                AddNuclearRecipe("FastBreederReactor_CoreOnly", "FastBreederReactor", "60",
+                AddLeveledNuclearRecipe(
+                    "FastBreederReactor_CoreOnly", "FastBreederReactor", "60", maxLevel: 4,
                     new[] { (4.0, "CoreFuel"), (96.0, "Water") },
                     new[] { (4.0, "CoreFuelDirty"), (96.0, "SteamSp") });
 
                 // Étape 1 : Surgénération 1x (BreedingRatio = 1, SteamReductionDiv = 1)
-                AddNuclearRecipe("FastBreederReactor_Breeding1x", "FastBreederReactor", "60",
+                AddLeveledNuclearRecipe(
+                    "FastBreederReactor_Breeding1x", "FastBreederReactor", "60", maxLevel: 4,
                     new[] { (4.0, "CoreFuel"), (4.0, "BlanketFuel"), (96.0, "Water") },
                     new[] { (4.0, "CoreFuelDirty"), (4.0, "BlanketFuelEnriched"), (96.0, "SteamSp") });
 
                 // Étape 2 : Surgénération 3x (BreedingRatio = 3, SteamReductionDiv = 4 -> vapeur / 4)
-                AddNuclearRecipe("FastBreederReactor_Breeding3x", "FastBreederReactor", "60",
+                AddLeveledNuclearRecipe(
+                    "FastBreederReactor_Breeding3x", "FastBreederReactor", "60", maxLevel: 4,
                     new[] { (4.0, "CoreFuel"), (12.0, "BlanketFuel"), (24.0, "Water") },
                     new[] { (4.0, "CoreFuelDirty"), (12.0, "BlanketFuelEnriched"), (24.0, "SteamSp") });
+
+
             }
-
-
 
 
 
