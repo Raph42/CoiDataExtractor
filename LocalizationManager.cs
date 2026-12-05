@@ -5,7 +5,7 @@ namespace CoiDataExtractor
 {
     public class LocalizationManager : INotifyPropertyChanged
     {
-        public const string AppVersion = "1.1.6";
+        public const string AppVersion = "1.1.7";
 
         public const string GameVersion = "0.8.8";
         public static LocalizationManager Instance { get; } = new();

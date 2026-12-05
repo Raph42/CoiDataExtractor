@@ -2130,25 +2130,29 @@ namespace CoiDataExtractor
                     new[] { (1.0, "MoxRod"), (192.0, "Water") },
                     new[] { (1.0, "SpentMox"), (192.0, "SteamHi") });
 
+
                 // 5. Fast Breeder Reactor (FBR, MaxLevel = 4, base 60s, 3 étapes d'enrichissement)
-                // Étape 0 : Fission pure (BreedingRatio = 0, SteamReductionDiv = 1)
+
+                // Étape 0 : Fission pure (FuelMultiplier = 50%, BreedingRatio = 0, SteamReductionDiv = 1)
+                // Grâce au multiplicateur de combustible à 50%, le réacteur consomme 2x moins de CoreFuel
+                // (2.0 par 60s au lieu de 4.0) pour la même production de vapeur (96 SteamSp).
                 AddLeveledNuclearRecipe(
                     "FastBreederReactor_CoreOnly", "FastBreederReactor", "60", maxLevel: 4,
-                    new[] { (4.0, "CoreFuel"), (96.0, "Water") },
-                    new[] { (4.0, "CoreFuelDirty"), (96.0, "SteamSp") });
+                    new[] { (2.0, "CoreFuel"), (96.0, "Water") },
+                    new[] { (2.0, "CoreFuelDirty"), (96.0, "SteamSp") });
 
-                // Étape 1 : Surgénération 1x (BreedingRatio = 1, SteamReductionDiv = 1)
+                // Étape 1 : Surgénération 1x par défaut (FuelMultiplier = 100%, BreedingRatio = 1, SteamReductionDiv = 1)
                 AddLeveledNuclearRecipe(
                     "FastBreederReactor_Breeding1x", "FastBreederReactor", "60", maxLevel: 4,
                     new[] { (4.0, "CoreFuel"), (4.0, "BlanketFuel"), (96.0, "Water") },
                     new[] { (4.0, "CoreFuelDirty"), (4.0, "BlanketFuelEnriched"), (96.0, "SteamSp") });
 
-                // Étape 2 : Surgénération 3x (BreedingRatio = 3, SteamReductionDiv = 4 -> vapeur / 4)
+                // Étape 2 : Surgénération 3x (FuelMultiplier = 100%, BreedingRatio = 3, SteamReductionDiv = 4)
+                // La production de vapeur est divisée par 4 (24 SteamSp au lieu de 96) au profit de l'enrichissement.
                 AddLeveledNuclearRecipe(
                     "FastBreederReactor_Breeding3x", "FastBreederReactor", "60", maxLevel: 4,
                     new[] { (4.0, "CoreFuel"), (12.0, "BlanketFuel"), (24.0, "Water") },
                     new[] { (4.0, "CoreFuelDirty"), (12.0, "BlanketFuelEnriched"), (24.0, "SteamSp") });
-
 
             }
 
